@@ -1,6 +1,6 @@
 {
-  "version": "2.5.3",
-  "url": "https://github.com/mann1x/BSManager/releases/download/v2.5.3/BSManager.zip",
+  "version": "2.5.4",
+  "url": "https://github.com/mann1x/BSManager/releases/download/v2.5.4/BSManager.zip",
   "changelog": "https://github.com/mann1x/BSManager/releases",
   "mandatory": {
     "value": false,
@@ -8,7 +8,7 @@
     "mode": 1
   },
   "checksum": {
-    "value": "0A746F1361E3908F8A6E02F466009589C9207F5ADFA79D832B03788E479D5A42",
+    "value": "F868B667CCC5873C1583A2D233BFA42F492BF457169B508F86457C4A8DDBA5A3",
     "hashingAlgorithm": "SHA256"
   }
 }
