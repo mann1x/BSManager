@@ -105,8 +105,34 @@ namespace BSManager
 
         System.Timers.Timer ProcessLHtimer = new System.Timers.Timer();
 
-        private static TextWriterTraceListener traceEx = new TextWriterTraceListener("BSManager_exceptions.log", "BSManagerEx");
-        private static TextWriterTraceListener traceDbg = new TextWriterTraceListener("BSManager.log", "BSManagerDbg");
+        // Logs go to %LOCALAPPDATA%\BSManager: a relative path resolved to the process working
+        // directory, which for an install in Program Files is not writable by a normal user,
+        // so no log was ever written there.
+        public static readonly string LogDir = GetLogDir();
+        private static TextWriterTraceListener traceEx = new TextWriterTraceListener(Path.Combine(LogDir, "BSManager_exceptions.log"), "BSManagerEx");
+        private static TextWriterTraceListener traceDbg = new TextWriterTraceListener(Path.Combine(LogDir, "BSManager.log"), "BSManagerDbg");
+
+        private static string GetLogDir()
+        {
+            foreach (string _dir in new[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BSManager"),
+                Path.Combine(Path.GetTempPath(), "BSManager") })
+            {
+                try
+                {
+                    Directory.CreateDirectory(_dir);
+                    return _dir;
+                }
+                catch (Exception ex)
+                {
+                    Trace.WriteLine($"[BSMANAGER] Cannot create log folder {_dir}: {ex.Message}");
+                }
+            }
+            return Path.GetTempPath();
+        }
+
+        // One bitmap for the "powered on" menu icon: a new one on every status change leaked GDI handles
+        private static readonly System.Drawing.Bitmap bsOnBitmap = BSManagerRes.bsmanager_on.ToBitmap();
 
         private readonly string fnKillList = "BSManager.kill.txt";
         private readonly string fnGraceList = "BSManager.grace.txt";
@@ -165,7 +191,11 @@ namespace BSManager
                 _versionInfo = string.Format($"{name.Version.Major:0}.{name.Version.Minor:0}.{name.Version.Build:0}");
 
                 LogLine($"[BSMANAGER] STARTED ");
-                LogLine($"[BSMANAGER] Version: {_versionInfo}");
+                // CI stamps dev builds with an informational version such as 2.5.4-dev.61; the SDK
+                // may append "+<commit>", which is dropped. The numeric _versionInfo stays for the auto-updater.
+                string _versionLabel = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? _versionInfo;
+                _versionLabel = _versionLabel.Split('+')[0];
+                LogLine($"[BSMANAGER] Version: {_versionLabel}");
                 OpenXRRuntime.Log = LogLine;
 
                 FindRuntime();
@@ -193,7 +223,7 @@ namespace BSManager
                     {
                         toolStripDebugLog.Checked = true;
                         debugLog = true;
-                        LogLine($"[BSMANAGER] Debug Log enabled");
+                        LogLine($"[BSMANAGER] Debug Log enabled, log folder: {LogDir}");
                     }
 
                     if (registrySettings.GetValue("ManageRuntime") == null)
@@ -266,7 +296,7 @@ namespace BSManager
                 AutoUpdater.ParseUpdateInfoEvent += AutoUpdaterOnParseUpdateInfoEvent;
                 AutoUpdater.Start("https://raw.githubusercontent.com/mann1x/BSManager/master/BSManager/AutoUpdaterBSManager.json");
 
-                bSManagerVersionToolStripMenuItem.Text = "BSManager Version " + _versionInfo;
+                bSManagerVersionToolStripMenuItem.Text = "BSManager Version " + _versionLabel;
 
                 using (RegistryKey registryStart = Registry.CurrentUser.OpenSubKey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", true))
                 {
@@ -721,6 +751,7 @@ namespace BSManager
                 {
                     foreach (Lighthouse lh in _lighthouses)
                     {
+                        lh.ResetFailures();
                         lh.ProcessDone = false;
                     }
                 }
@@ -995,7 +1026,7 @@ namespace BSManager
                     {
                         if (item.Text.StartsWith(_name))
                         {
-                            if (_poweredOn) item.Image = BSManagerRes.bsmanager_on.ToBitmap();
+                            if (_poweredOn) item.Image = bsOnBitmap;
                             if (!_poweredOn) item.Image = null;
                             item.Text = $"{_name} {_cmdStatus}{_actionStatus}";
                         }
@@ -1149,12 +1180,14 @@ namespace BSManager
                 //Trace.WriteLine($"Advertisment: {args.Advertisement.LocalName}");
 
                 var existing = _lighthouses.SingleOrDefault(lh => lh.Address == args.BluetoothAddress);
+                if (existing != null) existing.Rssi = args.RawSignalStrengthInDBm;
 
                 if (existing == null)
                 {
                     LogLine($"[LightHouse] Found lighthouse {args.Advertisement.LocalName}");
 
                     existing = new Lighthouse(args.Advertisement.LocalName, args.BluetoothAddress);
+                    existing.Rssi = args.RawSignalStrengthInDBm;
                     _lighthouses.Add(existing);
                     ChangeDiscoMsg(_lighthouses.Count.ToString(), existing.Name);
                 }
@@ -1220,7 +1253,7 @@ namespace BSManager
                         TimeSpan _delta = DateTime.Now - existing.LastCmdStamp;
                         if (_delta.Minutes >= _V2DoubleCheckMin)
                         {
-                            if (0 == Interlocked.Exchange(ref processingCmdSync, 1))
+                            if (existing.CanAttempt("SLEEP") && 0 == Interlocked.Exchange(ref processingCmdSync, 1))
                             {
                                 ShowProgressToast = false;
                                 LogLine($"[LightHouse] Processing SLEEP check {_V2DoubleCheckMin} minutes still ON for: {existing.Name}");
@@ -1248,7 +1281,7 @@ namespace BSManager
                         ChangeBSMsg(existing.Name, true, LastCmd.WAKEUP, Action.NONE);
                         return;
                     }
-                    if (existing.LastCmd != LastCmd.WAKEUP)
+                    if (existing.LastCmd != LastCmd.WAKEUP && existing.CanAttempt("WAKEUP"))
                     {
                         if (0 == Interlocked.Exchange(ref processingCmdSync, 1))
                         {
@@ -1263,7 +1296,7 @@ namespace BSManager
                         ChangeBSMsg(existing.Name, false, LastCmd.SLEEP, Action.NONE);
                         return;
                     }
-                    if (existing.LastCmd != LastCmd.SLEEP)
+                    if (existing.LastCmd != LastCmd.SLEEP && existing.CanAttempt("SLEEP"))
                     {
                         if (0 == Interlocked.Exchange(ref processingCmdSync, 1))
                         {
@@ -1327,7 +1360,7 @@ namespace BSManager
                 // Show how many tries this command needed (failed BLE connections are retried
                 // on the next advertisement) instead of a lifetime error rate, which read as
                 // "[Errors 50%]" after a single failed try followed by a successful one.
-                int _attempt = lh.CmdAttempts;
+                int _attempt = lh.ConsecutiveFailures + 1;
                 string bsmanuf = "";
                 if (V2BaseStations)
                     bsmanuf = (lh.Manufacturer == BSManufacturer.HTC) ? " (by HTC)" : " (by VIVE)";
@@ -1363,7 +1396,7 @@ namespace BSManager
                     initdata.Values["progressStatus"] = $"{_toastAction}... (0%)";
                     if (ShowProgressToast) ToastNotificationManagerCompat.CreateToastNotifier().Update(initdata, ptag, pgroup);
                 }
-                if (_attempt > 1) LogLine($"[{lh.Name}] Attempt {_attempt} for command {command} (lifetime errors {lh.ErrorTotal}/{lh.OpsTotal - 1})");
+                if (_attempt > 1) LogLine($"[{lh.Name}] Attempt {_attempt}/{Lighthouse.MaxAttempts} for command {command} (lifetime errors {lh.ErrorTotal}/{lh.OpsTotal - 1})");
 
                 void updateProgress(double percentage, string _msg = "Commandeering")
                 {
@@ -1375,7 +1408,7 @@ namespace BSManager
                     };
                     double _p = percentage / 100;
                     string _status = $"{_toastAction}... ({percentage}%)";
-                    if (_attempt > 1) _status += $" [Attempt {_attempt}]";
+                    if (_attempt > 1) _status += $" [Attempt {_attempt}/{Lighthouse.MaxAttempts}]";
                     data.Values["title"] = $"BS {lh.Name}{bsmanuf}";
                     data.Values["progressValue"] = $"{_p.ToString(progressdec)}";
                     data.Values["pregressCount"] = $"{_doneCount}/{_totalCount}";
@@ -1384,7 +1417,7 @@ namespace BSManager
                 }
 
 
-                LogLine($"[{lh.Name}] START Processing command: {command}");
+                LogLine($"[{lh.Name}] START Processing command: {command} (signal {lh.Rssi} dBm)");
 
                 lh.Action = (command == "WAKEUP") ? Action.WAKEUP : Action.SLEEP;
 
@@ -1398,9 +1431,14 @@ namespace BSManager
                     _powerServGuid = v2_powerGuid;
                     _powerCharGuid = v2_powerCharacteristic;
                 }
+                // After a failure remove the station's Windows pairing, once per failure streak:
+                // a stale bond makes every GATT request end with "Unreachable", while Base Stations
+                // work fine unpaired (tested on an HTC BS v1 that failed until it was unpaired).
+                if (lh.ConsecutiveFailures >= 1 && !lh.RecoveryTried) RepairLighthouse(lh);
+
                 //https://docs.microsoft.com/en-us/windows/uwp/devices-sensors/gatt-client
                 var potentialLighthouseTask = BluetoothLEDevice.FromBluetoothAddressAsync(lh.Address).AsTask();
-                potentialLighthouseTask.Wait();
+                WaitBle(potentialLighthouseTask, "connecting");
 
                 if (ShowProgressToast) updateProgress(10);
 
@@ -1410,18 +1448,33 @@ namespace BSManager
 
                 using var btDevice = potentialLighthouseTask.Result;
 
+                // Ask Windows to open and hold the GATT connection before discovery: without it
+                // an uncached discovery on a station that is not connected yet often ends with
+                // "Unreachable", and a cached one hands back services that then can't be read.
+                using var gattSession = OpenGattSession(lh, btDevice);
+
                 if (ShowProgressToast) updateProgress(20);
 
                 Thread.Sleep(_delayCmd);
 
                 var gattServicesTask = btDevice.GetGattServicesAsync(BluetoothCacheMode.Uncached).AsTask();
-                gattServicesTask.Wait();
+                WaitBle(gattServicesTask, "getting services");
+
+                if (gattServicesTask.Result.Status != GattCommunicationStatus.Success)
+                {
+                    // Uncached failed (often Unreachable): try once more with the cached GATT database
+                    LogLine($"[{lh.Name}] Uncached services failed: {GattStatusText(gattServicesTask.Result.Status, gattServicesTask.Result.ProtocolError)}, connection {btDevice.ConnectionStatus}; trying cached");
+                    Thread.Sleep(_delayCmd);
+                    gattServicesTask = btDevice.GetGattServicesAsync(BluetoothCacheMode.Cached).AsTask();
+                    WaitBle(gattServicesTask, "getting cached services");
+                }
 
                 if (ShowProgressToast) updateProgress(30);
 
                 Thread.Sleep(_delayCmd);
 
-                if (!gattServicesTask.IsCompletedSuccessfully || gattServicesTask.Result.Status != GattCommunicationStatus.Success) exitProcess($"Failed to get services");
+                if (gattServicesTask.Result.Status != GattCommunicationStatus.Success)
+                    exitProcess($"Failed to get services ({GattStatusText(gattServicesTask.Result.Status, gattServicesTask.Result.ProtocolError)})");
 
                 LogLine($"[{lh.Name}] Got services: {gattServicesTask.Result.Services.Count}");
 
@@ -1431,6 +1484,8 @@ namespace BSManager
                 }
 
                 using var service = gattServicesTask.Result.Services.SingleOrDefault(s => s.Uuid == _powerServGuid);
+                // The services left open keep the connection busy and are never used
+                foreach (var _serv in gattServicesTask.Result.Services.Where(s => s != service)) _serv.Dispose();
 
                 if (ShowProgressToast) updateProgress(40);
 
@@ -1441,14 +1496,22 @@ namespace BSManager
                 LogLine($"[{lh.Name}] Found power service");
 
                 var powerCharacteristicsTask = service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached).AsTask();
-                powerCharacteristicsTask.Wait();
+                WaitBle(powerCharacteristicsTask, "getting characteristics");
+
+                if (powerCharacteristicsTask.Result.Status != GattCommunicationStatus.Success)
+                {
+                    LogLine($"[{lh.Name}] Uncached characteristics failed: {GattStatusText(powerCharacteristicsTask.Result.Status, powerCharacteristicsTask.Result.ProtocolError)}, connection {btDevice.ConnectionStatus}, session {gattSession?.SessionStatus.ToString() ?? "none"}; trying cached");
+                    Thread.Sleep(_delayCmd);
+                    powerCharacteristicsTask = service.GetCharacteristicsAsync(BluetoothCacheMode.Cached).AsTask();
+                    WaitBle(powerCharacteristicsTask, "getting cached characteristics");
+                }
 
                 if (ShowProgressToast) updateProgress(50);
 
                 Thread.Sleep(_delayCmd);
 
-                if (!powerCharacteristicsTask.IsCompletedSuccessfully || powerCharacteristicsTask.Result.Status != GattCommunicationStatus.Success)
-                    exitProcess($"Could not get power service characteristics");
+                if (powerCharacteristicsTask.Result.Status != GattCommunicationStatus.Success)
+                    exitProcess($"Could not get power service characteristics ({GattStatusText(powerCharacteristicsTask.Result.Status, powerCharacteristicsTask.Result.ProtocolError)})");
 
                 var powerChar = powerCharacteristicsTask.Result.Characteristics.SingleOrDefault(c => c.Uuid == _powerCharGuid);
 
@@ -1489,13 +1552,13 @@ namespace BSManager
 
                 LogLine($"[{lh.Name}] Sending {command} command to {lh.Name}");
                 var writeResultTask = powerChar.WriteValueAsync(buff).AsTask();
-                writeResultTask.Wait();
+                WaitBle(writeResultTask, $"writing {command}");
 
                 if (ShowProgressToast) updateProgress(95);
 
                 Thread.Sleep(_delayCmd);
 
-                if (!writeResultTask.IsCompletedSuccessfully || writeResultTask.Result != GattCommunicationStatus.Success) exitProcess($"Failed to write {command} command");
+                if (writeResultTask.Result != GattCommunicationStatus.Success) exitProcess($"Failed to write {command} command ({writeResultTask.Result})");
 
                 lh.LastCmd = (command == "WAKEUP") ? LastCmd.WAKEUP : LastCmd.SLEEP;
                 lh.PoweredOn = (command == "WAKEUP") ? true : false;
@@ -1514,11 +1577,10 @@ namespace BSManager
                 lh.Action = Action.NONE;
 
                 lh.ProcessDone = true;
-                lh.CmdAttempts = 0;
+                lh.ResetFailures();
 
                 ChangeBSMsg(lh.Name, lh.PoweredOn, lh.LastCmd, lh.Action);
-
-                lh.TooManyErrors = true;
+                UpdateRetryMenu();
 
                 // All the discovered stations got the command: take the progress toast out
                 // of the notification center instead of leaving it there.
@@ -1528,23 +1590,181 @@ namespace BSManager
 
                 LogLine($"[{lh.Name}] END Processing");
             }
-            catch (ProcessError ex)
+            catch (Exception ex)
             {
-                LogLine($"[{lh.Name}] ERROR Processing ({lh.HowManyErrors}): {ex}");
-                lh.ErrorStrings = lh.ErrorStrings.Insert(0, $"{ex.Message}\n");
-                if (lh.TooManyErrors) BalloonMsg($"{lh.ErrorStrings}", $"[{lh.Name}] LAST ERRORS:");
-                lh.LastCmd = LastCmd.ERROR;
-                ChangeBSMsg(lh.Name, lh.PoweredOn, lh.LastCmd, lh.Action);
-                Interlocked.Exchange(ref processingCmdSync, 0);
+                try
+                {
+                    HandleProcessFailure(lh, command, ex);
+                }
+                catch (Exception e)
+                {
+                    LogLine($"[{lh.Name}] Exception handling the failure: {e}");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref processingCmdSync, 0);
+                }
+            }
+        }
+
+        // A failed command waits for the station's backoff delay before the next try (the
+        // BLE watcher calls back several times a second) and after Lighthouse.MaxAttempts
+        // failures in a row the station gives up with a single notification, instead of
+        // retrying (and toasting) every couple of seconds forever.
+        private void HandleProcessFailure(Lighthouse lh, string command, Exception ex)
+        {
+            Exception _ex = (ex is AggregateException agg && agg.InnerException != null) ? agg.InnerException : ex;
+            bool _expected = _ex is ProcessError;
+            LogLine($"[{lh.Name}] ERROR {(_expected ? "" : "Exception ")}Processing {command}: {(_expected ? _ex.Message : _ex.ToString())}");
+
+            TimeSpan? delay = lh.RegisterFailure(command, _ex.Message);
+            lh.LastCmd = LastCmd.ERROR;
+            lh.Action = Action.NONE;
+            string _verb = (command == "WAKEUP") ? "wake up" : "put to sleep";
+
+            if (delay is TimeSpan d)
+            {
+                LogLine($"[{lh.Name}] Failure {lh.ConsecutiveFailures}/{Lighthouse.MaxAttempts}, next try in {d.TotalSeconds:0} s");
+                UpdateProgressToastStatus($"BS {lh.Name}", $"Failed: {_ex.Message}. Retry in {d.TotalSeconds:0} s [{lh.ConsecutiveFailures}/{Lighthouse.MaxAttempts}]");
+            }
+            else
+            {
+                LogLine($"[{lh.Name}] GAVE UP on {command} after {Lighthouse.MaxAttempts} failures, last error: {_ex.Message}");
+                lh.ProcessDone = true;
+                if (_lighthouses.All(l => l.ProcessDone)) RemoveProgressToast();
+                BalloonMsg($"Could not {_verb} after {Lighthouse.MaxAttempts} attempts: {_ex.Message}\nBase Stations > Retry failed Base Stations tries again.", $"BS {lh.Name}");
+            }
+
+            ChangeBSMsg(lh.Name, lh.PoweredOn, lh.LastCmd, lh.Action);
+            UpdateRetryMenu();
+        }
+
+        private static string GattStatusText(GattCommunicationStatus status, byte? protocolError)
+        {
+            return protocolError.HasValue ? $"{status}, protocol error 0x{protocolError.Value:X2}" : status.ToString();
+        }
+
+        // A BLE call that never completes would keep processingCmdSync taken for good
+        private static void WaitBle(Task task, string what, int seconds = 30)
+        {
+            if (!task.Wait(TimeSpan.FromSeconds(seconds))) throw new ProcessError($"Timeout {what}");
+        }
+
+        private void UpdateProgressToastStatus(string title, string status)
+        {
+            try
+            {
+                if (!ShowProgressToast || ptoastNotificationList.Count == 0) return;
+                var data = new Windows.UI.Notifications.NotificationData { SequenceNumber = 0 };
+                data.Values["title"] = title;
+                data.Values["progressStatus"] = status;
+                ToastNotificationManagerCompat.CreateToastNotifier().Update(data, "LHProcess", "LHProcess");
             }
             catch (Exception ex)
             {
-                LogLine($"[{lh.Name}] ERROR Exception Processing ({lh.HowManyErrors}): {ex}");
-                lh.LastCmd = LastCmd.ERROR;
-                lh.ErrorStrings = lh.ErrorStrings.Insert(0, $"{ex.Message}\n");
-                if (lh.TooManyErrors) BalloonMsg($"{lh.ErrorStrings}", $"[{lh.Name}] LAST ERRORS:");
-                ChangeBSMsg(lh.Name, lh.PoweredOn, lh.LastCmd, lh.Action);
-                Interlocked.Exchange(ref processingCmdSync, 0);
+                LogLine($"[LightHouse] Could not update progress toast: {ex.Message}");
+            }
+        }
+
+        private GattSession OpenGattSession(Lighthouse lh, BluetoothLEDevice btDevice)
+        {
+            try
+            {
+                var sessionTask = GattSession.FromDeviceIdAsync(btDevice.BluetoothDeviceId).AsTask();
+                WaitBle(sessionTask, "opening GATT session", 10);
+                var session = sessionTask.Result;
+                if (session == null) return null;
+                session.MaintainConnection = true;
+                DateTime _until = DateTime.Now.AddSeconds(10);
+                while (session.SessionStatus != GattSessionStatus.Active && DateTime.Now < _until) Thread.Sleep(250);
+                LogLine($"[{lh.Name}] GATT session {session.SessionStatus}, connection {btDevice.ConnectionStatus}");
+                return session;
+            }
+            catch (Exception ex)
+            {
+                LogLine($"[{lh.Name}] GATT session not available: {ex.Message}");
+                return null;
+            }
+        }
+
+        // Remove the Windows pairing of the station. A Base Station needs no pairing, and a
+        // stale one (old keys, a phantom device node) makes Windows answer "Unreachable" to
+        // every request while the station still advertises. It is not paired again: pairing
+        // is what breaks it, and Windows refuses it anyway (canPair=False on these stations).
+        private void RepairLighthouse(Lighthouse lh)
+        {
+            lh.RecoveryTried = true;
+            try
+            {
+                var deviceTask = BluetoothLEDevice.FromBluetoothAddressAsync(lh.Address).AsTask();
+                WaitBle(deviceTask, "connecting for recovery", 15);
+                using var device = deviceTask.Result;
+                if (device == null)
+                {
+                    LogLine($"[{lh.Name}] Recovery: station not reachable");
+                    return;
+                }
+                var pairing = device.DeviceInformation.Pairing;
+                LogLine($"[{lh.Name}] Recovery: paired={pairing.IsPaired} connection={device.ConnectionStatus} id={device.DeviceId}");
+                if (!pairing.IsPaired)
+                {
+                    LogLine($"[{lh.Name}] Recovery: not paired, nothing to remove");
+                    return;
+                }
+                var unpairTask = pairing.UnpairAsync().AsTask();
+                WaitBle(unpairTask, "unpairing", 15);
+                LogLine($"[{lh.Name}] Recovery: removed the Windows pairing: {unpairTask.Result.Status}");
+                if (unpairTask.Result.Status == Windows.Devices.Enumeration.DeviceUnpairingResultStatus.Unpaired) Thread.Sleep(2000);
+            }
+            catch (Exception ex)
+            {
+                LogLine($"[{lh.Name}] Recovery failed: {ex.Message}");
+            }
+        }
+
+        private void UpdateRetryMenu()
+        {
+            try
+            {
+                bool _anyFailed = _lighthouses.Any(l => l.GaveUp);
+                BeginInvoke((MethodInvoker)delegate {
+                    RetryFailedToolStripMenuItem.Enabled = _anyFailed;
+                });
+            }
+            catch (Exception ex)
+            {
+                LogLine($"[BSMANAGER] Could not update the retry menu: {ex.Message}");
+            }
+        }
+
+        private void RetryFailedToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                if (SetProgressToast) ShowProgressToast = true;
+                foreach (Lighthouse lh in _lighthouses.Where(l => l.GaveUp || l.LastCmd == LastCmd.ERROR))
+                {
+                    LogLine($"[{lh.Name}] Retry requested from the menu");
+                    lh.ResetFailures();
+                    lh.ProcessDone = false;
+                }
+                RetryFailedToolStripMenuItem.Enabled = false;
+            }
+            catch (Exception ex)
+            {
+                HandleEx(ex);
+            }
+        }
+
+        private void OpenLogFolderToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(LogDir) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                HandleEx(ex);
             }
         }
 
@@ -1718,11 +1938,15 @@ namespace BSManager
                 {
                     registryDebug.SetValue("DebugLog", "1");
                     toolStripDebugLog.Checked = true;
+                    debugLog = true;
+                    LogLine($"[BSMANAGER] Debug Log enabled, log folder: {LogDir}");
                 }
                 else
                 {
+                    LogLine($"[BSMANAGER] Debug Log disabled");
                     registryDebug.DeleteValue("DebugLog", false);
                     toolStripDebugLog.Checked = false;
+                    debugLog = false;
                 }
 
             }
@@ -1806,6 +2030,7 @@ namespace BSManager
                 if (SetProgressToast) ShowProgressToast = true;
                 foreach (Lighthouse lh in _lighthouses)
                 {
+                    lh.ResetFailures();
                     lh.ProcessDone = false;
                 }
             }

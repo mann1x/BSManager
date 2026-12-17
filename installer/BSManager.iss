@@ -1,11 +1,15 @@
 ; BSManager installer (Inno Setup 6)
 ;
-; CI builds it with:  iscc /DAppVersion=<version> /DSourceExe=<path to BSManager.exe> /O<output dir> installer\BSManager.iss
+; CI builds it with:  iscc /DAppVersion=<version label> /DFileVersion=<x.y.z> /DSourceExe=<path to BSManager.exe> /O<output dir> installer\BSManager.iss
 ; Installs per user by default (no admin prompt), so the built-in auto-updater can replace BSManager.exe in place;
 ; "Install for all users" (Program Files) stays available from the privileges dialog.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
+#endif
+; Numeric version for the file's version resource (AppVersion can be a label like 2.5.4-dev.61)
+#ifndef FileVersion
+  #define FileVersion AppVersion
 #endif
 #ifndef SourceExe
   #define SourceExe "..\out\BSManager.exe"
@@ -27,7 +31,8 @@ AppPublisherURL={#AppUrl}
 AppSupportURL={#AppUrl}/issues
 AppUpdatesURL={#AppUrl}/releases
 AppMutex={#AppMutexName}
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
+VersionInfoProductTextVersion={#AppVersion}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
