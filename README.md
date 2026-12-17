@@ -90,7 +90,7 @@ Branches, CI and the release process are described in [docs/DEVELOPMENT.md](docs
 - v2.5.4
     - Fix: A Base Station that kept failing (e.g. "Failed to get services") was retried every couple of seconds forever, flooding notifications until the tray menu was unusable. Retries now wait 5 s, 10 s, 20 s... (up to 5 minutes) and stop after 6 attempts with a single notification; "Base Stations > Retry failed Base Stations" tries again, and so does a new command (HMD on/off, Wake up/Standby now)
     - Fix: A failing station no longer holds up the other stations
-    - New: After two failures in a row the station's Windows pairing (and its stale GATT cache) is removed and the station is paired again; services are also retried with the cached GATT database
+    - New: After a failure the station's Windows pairing is removed: a stale pairing made every request fail with "Unreachable" while Base Stations work without pairing (no manual Remove device in Windows needed); services and characteristics are also retried with the cached GATT database
     - Fix: BLE calls time out after 30 s instead of possibly blocking for good
     - Fix: Windows is asked to open and keep the BLE connection before reading the station (stations answered "Unreachable" when not connected yet), characteristics fall back to the cached GATT database, and the log shows the GATT status and the signal strength
     - Fix: Dev builds show their own version (e.g. 2.5.4-dev.61) in the menu, the log and the installer instead of the last release
