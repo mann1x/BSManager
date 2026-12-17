@@ -33,11 +33,37 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      - name: Version label
+        id: ver
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Same rule as the release plan: a push to dev is the pre-release v<next>-dev.<run>,
+          # where <next> is <Version> if not released yet, else the next patch. Anything else is <Version>.
+          $version = ([xml](Get-Content BSManager.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          $label = $version
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref }}" -eq "refs/heads/dev") {
+            $next = $version
+            gh release view "v$version" --repo "${{ github.repository }}" *> $null
+            if ($LASTEXITCODE -eq 0) {
+              $p = $version.Split('.'); $next = "$($p[0]).$($p[1]).$([int]$p[2] + 1)"
+            }
+            $label = "$next-dev.${{ github.run_number }}"
+          }
+          $global:LASTEXITCODE = 0
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "label=$label" >> $env:GITHUB_OUTPUT
+          "Version label: $label" >> $env:GITHUB_STEP_SUMMARY
+
       - name: Publish self-contained single file
         shell: pwsh
         run: |
-          # Single file, self-contained, ReadyToRun and compression are set in BSManager.csproj
-          dotnet publish BSManager.csproj -c Release -r win-x64 -p:DebugType=None -o out
+          # Single file, self-contained, ReadyToRun and compression are set in BSManager.csproj.
+          # The assembly keeps the numeric <Version> (the auto-updater compares it, so a dev build
+          # is still offered the final release); the label (e.g. 2.5.4-dev.61) is the informational
+          # version shown in the menu, the log and the file's Product version.
+          dotnet publish BSManager.csproj -c Release -r win-x64 -p:DebugType=None "-p:InformationalVersion=${{ steps.ver.outputs.label }}" -o out
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item out\BSManager.exe dist\BSManager.exe
@@ -47,14 +73,15 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: |
-          $version = ([xml](Get-Content BSManager.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          $version = "${{ steps.ver.outputs.version }}"
+          $label = "${{ steps.ver.outputs.label }}"
           $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
           if (-not $iscc) {
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
           }
-          & $iscc "/DAppVersion=$version" "/DSourceExe=$PWD\dist\BSManager.exe" "/O$PWD\dist" installer\BSManager.iss
+          & $iscc "/DAppVersion=$label" "/DFileVersion=$version" "/DSourceExe=$PWD\dist\BSManager.exe" "/O$PWD\dist" installer\BSManager.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist
 

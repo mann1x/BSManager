@@ -191,7 +191,11 @@ namespace BSManager
                 _versionInfo = string.Format($"{name.Version.Major:0}.{name.Version.Minor:0}.{name.Version.Build:0}");
 
                 LogLine($"[BSMANAGER] STARTED ");
-                LogLine($"[BSMANAGER] Version: {_versionInfo}");
+                // CI stamps dev builds with an informational version such as 2.5.4-dev.61; the SDK
+                // may append "+<commit>", which is dropped. The numeric _versionInfo stays for the auto-updater.
+                string _versionLabel = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? _versionInfo;
+                _versionLabel = _versionLabel.Split('+')[0];
+                LogLine($"[BSMANAGER] Version: {_versionLabel}");
                 OpenXRRuntime.Log = LogLine;
 
                 FindRuntime();
@@ -292,7 +296,7 @@ namespace BSManager
                 AutoUpdater.ParseUpdateInfoEvent += AutoUpdaterOnParseUpdateInfoEvent;
                 AutoUpdater.Start("https://raw.githubusercontent.com/mann1x/BSManager/master/BSManager/AutoUpdaterBSManager.json");
 
-                bSManagerVersionToolStripMenuItem.Text = "BSManager Version " + _versionInfo;
+                bSManagerVersionToolStripMenuItem.Text = "BSManager Version " + _versionLabel;
 
                 using (RegistryKey registryStart = Registry.CurrentUser.OpenSubKey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", true))
                 {
@@ -1427,9 +1431,10 @@ namespace BSManager
                     _powerServGuid = v2_powerGuid;
                     _powerCharGuid = v2_powerCharacteristic;
                 }
-                // After two failures in a row remove the station's pairing (and the GATT cache
-                // that goes with it) and pair it again, once per failure streak.
-                if (lh.ConsecutiveFailures >= 2 && !lh.RecoveryTried) RepairLighthouse(lh);
+                // After a failure remove the station's Windows pairing, once per failure streak:
+                // a stale bond makes every GATT request end with "Unreachable", while Base Stations
+                // work fine unpaired (tested on an HTC BS v1 that failed until it was unpaired).
+                if (lh.ConsecutiveFailures >= 1 && !lh.RecoveryTried) RepairLighthouse(lh);
 
                 //https://docs.microsoft.com/en-us/windows/uwp/devices-sensors/gatt-client
                 var potentialLighthouseTask = BluetoothLEDevice.FromBluetoothAddressAsync(lh.Address).AsTask();
@@ -1682,9 +1687,10 @@ namespace BSManager
             }
         }
 
-        // Remove the Windows pairing of the station (a stale pairing keeps a stale GATT
-        // cache, a usual cause of "Unreachable" while the station still advertises) and
-        // pair it again. Base Stations also work unpaired, so a failed re-pair is only logged.
+        // Remove the Windows pairing of the station. A Base Station needs no pairing, and a
+        // stale one (old keys, a phantom device node) makes Windows answer "Unreachable" to
+        // every request while the station still advertises. It is not paired again: pairing
+        // is what breaks it, and Windows refuses it anyway (canPair=False on these stations).
         private void RepairLighthouse(Lighthouse lh)
         {
             lh.RecoveryTried = true;
@@ -1692,62 +1698,23 @@ namespace BSManager
             {
                 var deviceTask = BluetoothLEDevice.FromBluetoothAddressAsync(lh.Address).AsTask();
                 WaitBle(deviceTask, "connecting for recovery", 15);
-                bool _removed = false;
-                using (var device = deviceTask.Result)
+                using var device = deviceTask.Result;
+                if (device == null)
                 {
-                    if (device == null)
-                    {
-                        LogLine($"[{lh.Name}] Recovery: station not reachable");
-                        return;
-                    }
-                    var pairing = device.DeviceInformation.Pairing;
-                    LogLine($"[{lh.Name}] Recovery: paired={pairing.IsPaired} canPair={pairing.CanPair} connection={device.ConnectionStatus} id={device.DeviceId}");
-                    if (pairing.IsPaired)
-                    {
-                        var unpairTask = pairing.UnpairAsync().AsTask();
-                        WaitBle(unpairTask, "unpairing", 15);
-                        LogLine($"[{lh.Name}] Recovery: unpair: {unpairTask.Result.Status}");
-                        _removed = unpairTask.Result.Status == Windows.Devices.Enumeration.DeviceUnpairingResultStatus.Unpaired;
-                    }
-                }
-
-                if (!_removed)
-                {
-                    LogLine($"[{lh.Name}] Recovery: no pairing removed, nothing to pair again");
+                    LogLine($"[{lh.Name}] Recovery: station not reachable");
                     return;
                 }
-
-                Thread.Sleep(2000);
-
-                var device2Task = BluetoothLEDevice.FromBluetoothAddressAsync(lh.Address).AsTask();
-                WaitBle(device2Task, "connecting to pair", 15);
-                using var device2 = device2Task.Result;
-                if (device2 == null)
+                var pairing = device.DeviceInformation.Pairing;
+                LogLine($"[{lh.Name}] Recovery: paired={pairing.IsPaired} connection={device.ConnectionStatus} id={device.DeviceId}");
+                if (!pairing.IsPaired)
                 {
-                    LogLine($"[{lh.Name}] Recovery: station not reachable to pair again");
+                    LogLine($"[{lh.Name}] Recovery: not paired, nothing to remove");
                     return;
                 }
-
-                var pairing2 = device2.DeviceInformation.Pairing;
-                if (pairing2.IsPaired || !pairing2.CanPair)
-                {
-                    LogLine($"[{lh.Name}] Recovery: not paired again (paired={pairing2.IsPaired} canPair={pairing2.CanPair})");
-                    return;
-                }
-
-                var custom = pairing2.Custom;
-                Windows.Foundation.TypedEventHandler<Windows.Devices.Enumeration.DeviceInformationCustomPairing, Windows.Devices.Enumeration.DevicePairingRequestedEventArgs> accept = (s, a) => a.Accept();
-                custom.PairingRequested += accept;
-                try
-                {
-                    var pairTask = custom.PairAsync(Windows.Devices.Enumeration.DevicePairingKinds.ConfirmOnly, Windows.Devices.Enumeration.DevicePairingProtectionLevel.None).AsTask();
-                    WaitBle(pairTask, "pairing");
-                    LogLine($"[{lh.Name}] Recovery: pair again: {pairTask.Result.Status}");
-                }
-                finally
-                {
-                    custom.PairingRequested -= accept;
-                }
+                var unpairTask = pairing.UnpairAsync().AsTask();
+                WaitBle(unpairTask, "unpairing", 15);
+                LogLine($"[{lh.Name}] Recovery: removed the Windows pairing: {unpairTask.Result.Status}");
+                if (unpairTask.Result.Status == Windows.Devices.Enumeration.DeviceUnpairingResultStatus.Unpaired) Thread.Sleep(2000);
             }
             catch (Exception ex)
             {
