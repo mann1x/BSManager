@@ -1176,12 +1176,14 @@ namespace BSManager
                 //Trace.WriteLine($"Advertisment: {args.Advertisement.LocalName}");
 
                 var existing = _lighthouses.SingleOrDefault(lh => lh.Address == args.BluetoothAddress);
+                if (existing != null) existing.Rssi = args.RawSignalStrengthInDBm;
 
                 if (existing == null)
                 {
                     LogLine($"[LightHouse] Found lighthouse {args.Advertisement.LocalName}");
 
                     existing = new Lighthouse(args.Advertisement.LocalName, args.BluetoothAddress);
+                    existing.Rssi = args.RawSignalStrengthInDBm;
                     _lighthouses.Add(existing);
                     ChangeDiscoMsg(_lighthouses.Count.ToString(), existing.Name);
                 }
@@ -1354,7 +1356,7 @@ namespace BSManager
                 // Show how many tries this command needed (failed BLE connections are retried
                 // on the next advertisement) instead of a lifetime error rate, which read as
                 // "[Errors 50%]" after a single failed try followed by a successful one.
-                int _attempt = lh.CmdAttempts;
+                int _attempt = lh.ConsecutiveFailures + 1;
                 string bsmanuf = "";
                 if (V2BaseStations)
                     bsmanuf = (lh.Manufacturer == BSManufacturer.HTC) ? " (by HTC)" : " (by VIVE)";
@@ -1411,7 +1413,7 @@ namespace BSManager
                 }
 
 
-                LogLine($"[{lh.Name}] START Processing command: {command}");
+                LogLine($"[{lh.Name}] START Processing command: {command} (signal {lh.Rssi} dBm)");
 
                 lh.Action = (command == "WAKEUP") ? Action.WAKEUP : Action.SLEEP;
 
@@ -1440,6 +1442,11 @@ namespace BSManager
                 if (!potentialLighthouseTask.IsCompletedSuccessfully || potentialLighthouseTask.Result == null) exitProcess($"Could not connect to lighthouse");
 
                 using var btDevice = potentialLighthouseTask.Result;
+
+                // Ask Windows to open and hold the GATT connection before discovery: without it
+                // an uncached discovery on a station that is not connected yet often ends with
+                // "Unreachable", and a cached one hands back services that then can't be read.
+                using var gattSession = OpenGattSession(lh, btDevice);
 
                 if (ShowProgressToast) updateProgress(20);
 
@@ -1472,6 +1479,8 @@ namespace BSManager
                 }
 
                 using var service = gattServicesTask.Result.Services.SingleOrDefault(s => s.Uuid == _powerServGuid);
+                // The services left open keep the connection busy and are never used
+                foreach (var _serv in gattServicesTask.Result.Services.Where(s => s != service)) _serv.Dispose();
 
                 if (ShowProgressToast) updateProgress(40);
 
@@ -1484,12 +1493,20 @@ namespace BSManager
                 var powerCharacteristicsTask = service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached).AsTask();
                 WaitBle(powerCharacteristicsTask, "getting characteristics");
 
+                if (powerCharacteristicsTask.Result.Status != GattCommunicationStatus.Success)
+                {
+                    LogLine($"[{lh.Name}] Uncached characteristics failed: {GattStatusText(powerCharacteristicsTask.Result.Status, powerCharacteristicsTask.Result.ProtocolError)}, connection {btDevice.ConnectionStatus}, session {gattSession?.SessionStatus.ToString() ?? "none"}; trying cached");
+                    Thread.Sleep(_delayCmd);
+                    powerCharacteristicsTask = service.GetCharacteristicsAsync(BluetoothCacheMode.Cached).AsTask();
+                    WaitBle(powerCharacteristicsTask, "getting cached characteristics");
+                }
+
                 if (ShowProgressToast) updateProgress(50);
 
                 Thread.Sleep(_delayCmd);
 
-                if (!powerCharacteristicsTask.IsCompletedSuccessfully || powerCharacteristicsTask.Result.Status != GattCommunicationStatus.Success)
-                    exitProcess($"Could not get power service characteristics");
+                if (powerCharacteristicsTask.Result.Status != GattCommunicationStatus.Success)
+                    exitProcess($"Could not get power service characteristics ({GattStatusText(powerCharacteristicsTask.Result.Status, powerCharacteristicsTask.Result.ProtocolError)})");
 
                 var powerChar = powerCharacteristicsTask.Result.Characteristics.SingleOrDefault(c => c.Uuid == _powerCharGuid);
 
@@ -1536,7 +1553,7 @@ namespace BSManager
 
                 Thread.Sleep(_delayCmd);
 
-                if (!writeResultTask.IsCompletedSuccessfully || writeResultTask.Result != GattCommunicationStatus.Success) exitProcess($"Failed to write {command} command");
+                if (writeResultTask.Result != GattCommunicationStatus.Success) exitProcess($"Failed to write {command} command ({writeResultTask.Result})");
 
                 lh.LastCmd = (command == "WAKEUP") ? LastCmd.WAKEUP : LastCmd.SLEEP;
                 lh.PoweredOn = (command == "WAKEUP") ? true : false;
@@ -1644,55 +1661,81 @@ namespace BSManager
             }
         }
 
-        // Remove every Windows pairing of the station (a stale pairing keeps a stale GATT
-        // cache, a usual cause of "Failed to get services" while the station still
-        // advertises) and pair it again. Base Stations also work unpaired, so a failed
-        // re-pair is only logged.
+        private GattSession OpenGattSession(Lighthouse lh, BluetoothLEDevice btDevice)
+        {
+            try
+            {
+                var sessionTask = GattSession.FromDeviceIdAsync(btDevice.BluetoothDeviceId).AsTask();
+                WaitBle(sessionTask, "opening GATT session", 10);
+                var session = sessionTask.Result;
+                if (session == null) return null;
+                session.MaintainConnection = true;
+                DateTime _until = DateTime.Now.AddSeconds(10);
+                while (session.SessionStatus != GattSessionStatus.Active && DateTime.Now < _until) Thread.Sleep(250);
+                LogLine($"[{lh.Name}] GATT session {session.SessionStatus}, connection {btDevice.ConnectionStatus}");
+                return session;
+            }
+            catch (Exception ex)
+            {
+                LogLine($"[{lh.Name}] GATT session not available: {ex.Message}");
+                return null;
+            }
+        }
+
+        // Remove the Windows pairing of the station (a stale pairing keeps a stale GATT
+        // cache, a usual cause of "Unreachable" while the station still advertises) and
+        // pair it again. Base Stations also work unpaired, so a failed re-pair is only logged.
         private void RepairLighthouse(Lighthouse lh)
         {
             lh.RecoveryTried = true;
             try
             {
-                string selector = BluetoothLEDevice.GetDeviceSelectorFromBluetoothAddress(lh.Address);
-                var findTask = Windows.Devices.Enumeration.DeviceInformation.FindAllAsync(selector).AsTask();
-                WaitBle(findTask, "listing pairings");
-
-                int _removed = 0;
-                foreach (var info in findTask.Result)
+                var deviceTask = BluetoothLEDevice.FromBluetoothAddressAsync(lh.Address).AsTask();
+                WaitBle(deviceTask, "connecting for recovery", 15);
+                bool _removed = false;
+                using (var device = deviceTask.Result)
                 {
-                    LogLine($"[{lh.Name}] Recovery: device '{info.Name}' paired={info.Pairing.IsPaired} canPair={info.Pairing.CanPair} id={info.Id}");
-                    if (!info.Pairing.IsPaired) continue;
-                    var unpairTask = info.Pairing.UnpairAsync().AsTask();
-                    WaitBle(unpairTask, "unpairing");
-                    LogLine($"[{lh.Name}] Recovery: unpair '{info.Name}': {unpairTask.Result.Status}");
-                    if (unpairTask.Result.Status == Windows.Devices.Enumeration.DeviceUnpairingResultStatus.Unpaired) _removed++;
+                    if (device == null)
+                    {
+                        LogLine($"[{lh.Name}] Recovery: station not reachable");
+                        return;
+                    }
+                    var pairing = device.DeviceInformation.Pairing;
+                    LogLine($"[{lh.Name}] Recovery: paired={pairing.IsPaired} canPair={pairing.CanPair} connection={device.ConnectionStatus} id={device.DeviceId}");
+                    if (pairing.IsPaired)
+                    {
+                        var unpairTask = pairing.UnpairAsync().AsTask();
+                        WaitBle(unpairTask, "unpairing", 15);
+                        LogLine($"[{lh.Name}] Recovery: unpair: {unpairTask.Result.Status}");
+                        _removed = unpairTask.Result.Status == Windows.Devices.Enumeration.DeviceUnpairingResultStatus.Unpaired;
+                    }
                 }
 
-                if (_removed == 0)
+                if (!_removed)
                 {
-                    LogLine($"[{lh.Name}] Recovery: no pairing to remove");
+                    LogLine($"[{lh.Name}] Recovery: no pairing removed, nothing to pair again");
                     return;
                 }
 
                 Thread.Sleep(2000);
 
-                var deviceTask = BluetoothLEDevice.FromBluetoothAddressAsync(lh.Address).AsTask();
-                WaitBle(deviceTask, "connecting to pair");
-                using var device = deviceTask.Result;
-                if (device == null)
+                var device2Task = BluetoothLEDevice.FromBluetoothAddressAsync(lh.Address).AsTask();
+                WaitBle(device2Task, "connecting to pair", 15);
+                using var device2 = device2Task.Result;
+                if (device2 == null)
                 {
                     LogLine($"[{lh.Name}] Recovery: station not reachable to pair again");
                     return;
                 }
 
-                var pairing = device.DeviceInformation.Pairing;
-                if (pairing.IsPaired || !pairing.CanPair)
+                var pairing2 = device2.DeviceInformation.Pairing;
+                if (pairing2.IsPaired || !pairing2.CanPair)
                 {
-                    LogLine($"[{lh.Name}] Recovery: not paired again (paired={pairing.IsPaired} canPair={pairing.CanPair})");
+                    LogLine($"[{lh.Name}] Recovery: not paired again (paired={pairing2.IsPaired} canPair={pairing2.CanPair})");
                     return;
                 }
 
-                var custom = pairing.Custom;
+                var custom = pairing2.Custom;
                 Windows.Foundation.TypedEventHandler<Windows.Devices.Enumeration.DeviceInformationCustomPairing, Windows.Devices.Enumeration.DevicePairingRequestedEventArgs> accept = (s, a) => a.Accept();
                 custom.PairingRequested += accept;
                 try
