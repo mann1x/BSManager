@@ -14,6 +14,7 @@ namespace BSManager
         public int ErrorTotal { get; set; }
         public int OpsTotal { get; set; }
         public int CmdAttempts { get; set; }
+        public short Rssi { get; set; }
 
         private LastCmd _lastCmd;
 

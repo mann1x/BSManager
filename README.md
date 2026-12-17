@@ -92,6 +92,7 @@ Branches, CI and the release process are described in [docs/DEVELOPMENT.md](docs
     - Fix: A failing station no longer holds up the other stations
     - New: After two failures in a row the station's Windows pairing (and its stale GATT cache) is removed and the station is paired again; services are also retried with the cached GATT database
     - Fix: BLE calls time out after 30 s instead of possibly blocking for good
+    - Fix: Windows is asked to open and keep the BLE connection before reading the station (stations answered "Unreachable" when not connected yet), characteristics fall back to the cached GATT database, and the log shows the GATT status and the signal strength
     - Fix: The logs could never be written when BSManager is installed in Program Files: they are now in %LOCALAPPDATA%\BSManager ("Help and Info > Open Log Folder"), and Debug Log takes effect at once
 - v2.5.3
     - Fix: The "Commandeering the Base Stations" toast counted every station ever paired in the SteamVR/Pimax database (e.g. 2/4 with two stations), now it counts the stations found nearby
