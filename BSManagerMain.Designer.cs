@@ -40,6 +40,7 @@ namespace BSManager
             this.AutoControlToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.WakeUpNowToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.StandbyNowToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.RetryFailedToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.toolStripSeparatorBS = new System.Windows.Forms.ToolStripSeparator();
             this.hMDToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.ToolStripMenuItemHmd = new System.Windows.Forms.ToolStripMenuItem();
@@ -49,6 +50,7 @@ namespace BSManager
             this.toolStripMenuItem4 = new System.Windows.Forms.ToolStripMenuItem();
             this.bSManagerVersionToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.toolStripDebugLog = new System.Windows.Forms.ToolStripMenuItem();
+            this.OpenLogFolderToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.SteamVR_LH_ToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.SteamVR_DB_ToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.Pimax_LH_ToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
@@ -89,6 +91,7 @@ namespace BSManager
             this.AutoControlToolStripMenuItem,
             this.WakeUpNowToolStripMenuItem,
             this.StandbyNowToolStripMenuItem,
+            this.RetryFailedToolStripMenuItem,
             this.toolStripSeparatorBS,
             this.ToolStripMenuItemDisco});
             this.toolStripMenuItemBS.Name = "toolStripMenuItemBS";
@@ -126,6 +129,15 @@ namespace BSManager
             this.StandbyNowToolStripMenuItem.Text = "Standby now";
             this.StandbyNowToolStripMenuItem.ToolTipText = "Put all the Base Stations to sleep and stop following the HMD";
             this.StandbyNowToolStripMenuItem.Click += new System.EventHandler(this.StandbyNowToolStripMenuItem_Click);
+            // 
+            // RetryFailedToolStripMenuItem
+            // 
+            this.RetryFailedToolStripMenuItem.Enabled = false;
+            this.RetryFailedToolStripMenuItem.Name = "RetryFailedToolStripMenuItem";
+            this.RetryFailedToolStripMenuItem.Size = new System.Drawing.Size(180, 22);
+            this.RetryFailedToolStripMenuItem.Text = "Retry failed Base Stations";
+            this.RetryFailedToolStripMenuItem.ToolTipText = "Try again the Base Stations that stopped retrying after too many errors";
+            this.RetryFailedToolStripMenuItem.Click += new System.EventHandler(this.RetryFailedToolStripMenuItem_Click);
             // 
             // toolStripSeparatorBS
             // 
@@ -174,6 +186,7 @@ namespace BSManager
             this.bSManagerVersionToolStripMenuItem,
             this.disableProgressToastToolStripMenuItem,
             this.toolStripDebugLog,
+            this.OpenLogFolderToolStripMenuItem,
             this.SteamVR_LH_ToolStripMenuItem,
             this.Pimax_LH_ToolStripMenuItem,
             this.documentationToolStripMenuItem,
@@ -195,6 +208,13 @@ namespace BSManager
             this.toolStripDebugLog.Size = new System.Drawing.Size(200, 22);
             this.toolStripDebugLog.Text = "Debug Log";
             this.toolStripDebugLog.Click += new System.EventHandler(this.toolStripDebugLog_Click);
+            // 
+            // OpenLogFolderToolStripMenuItem
+            // 
+            this.OpenLogFolderToolStripMenuItem.Name = "OpenLogFolderToolStripMenuItem";
+            this.OpenLogFolderToolStripMenuItem.Size = new System.Drawing.Size(200, 22);
+            this.OpenLogFolderToolStripMenuItem.Text = "Open Log Folder";
+            this.OpenLogFolderToolStripMenuItem.Click += new System.EventHandler(this.OpenLogFolderToolStripMenuItem_Click);
             // 
             // SteamVR_LH_ToolStripMenuItem
             // 
@@ -285,6 +305,7 @@ namespace BSManager
         private ToolStripMenuItem AutoControlToolStripMenuItem;
         private ToolStripMenuItem WakeUpNowToolStripMenuItem;
         private ToolStripMenuItem StandbyNowToolStripMenuItem;
+        private ToolStripMenuItem RetryFailedToolStripMenuItem;
         private ToolStripSeparator toolStripSeparatorBS;
         private ToolStripMenuItem hMDToolStripMenuItem;
         private ToolStripMenuItem ToolStripMenuItemHmd;
@@ -297,6 +318,7 @@ namespace BSManager
         private ToolStripMenuItem licenseToolStripMenuItem;
         private ToolStripMenuItem createDesktopShortcutToolStripMenuItem;
         private ToolStripMenuItem toolStripDebugLog;
+        private ToolStripMenuItem OpenLogFolderToolStripMenuItem;
         private ToolStripMenuItem quitToolStripMenuItem;
         private ToolStripMenuItem RuntimeToolStripMenuItem;
         private ToolStripMenuItem OpenXRToolStripMenuItem;

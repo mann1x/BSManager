@@ -87,6 +87,12 @@ Branches, CI and the release process are described in [docs/DEVELOPMENT.md](docs
 
 ## Changelog:
 
+- v2.5.4
+    - Fix: A Base Station that kept failing (e.g. "Failed to get services") was retried every couple of seconds forever, flooding notifications until the tray menu was unusable. Retries now wait 5 s, 10 s, 20 s... (up to 5 minutes) and stop after 6 attempts with a single notification; "Base Stations > Retry failed Base Stations" tries again, and so does a new command (HMD on/off, Wake up/Standby now)
+    - Fix: A failing station no longer holds up the other stations
+    - New: After two failures in a row the station's Windows pairing (and its stale GATT cache) is removed and the station is paired again; services are also retried with the cached GATT database
+    - Fix: BLE calls time out after 30 s instead of possibly blocking for good
+    - Fix: The logs could never be written when BSManager is installed in Program Files: they are now in %LOCALAPPDATA%\BSManager ("Help and Info > Open Log Folder"), and Debug Log takes effect at once
 - v2.5.3
     - Fix: The "Commandeering the Base Stations" toast counted every station ever paired in the SteamVR/Pimax database (e.g. 2/4 with two stations), now it counts the stations found nearby
     - Fix: The toast showed a misleading "[Errors 50%]" after one failed try followed by a successful one, now it shows "[Attempt N]" when a command needed more than one try
