@@ -191,7 +191,11 @@ namespace BSManager
                 _versionInfo = string.Format($"{name.Version.Major:0}.{name.Version.Minor:0}.{name.Version.Build:0}");
 
                 LogLine($"[BSMANAGER] STARTED ");
-                LogLine($"[BSMANAGER] Version: {_versionInfo}");
+                // CI stamps dev builds with an informational version such as 2.5.4-dev.61; the SDK
+                // may append "+<commit>", which is dropped. The numeric _versionInfo stays for the auto-updater.
+                string _versionLabel = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? _versionInfo;
+                _versionLabel = _versionLabel.Split('+')[0];
+                LogLine($"[BSMANAGER] Version: {_versionLabel}");
                 OpenXRRuntime.Log = LogLine;
 
                 FindRuntime();
@@ -292,7 +296,7 @@ namespace BSManager
                 AutoUpdater.ParseUpdateInfoEvent += AutoUpdaterOnParseUpdateInfoEvent;
                 AutoUpdater.Start("https://raw.githubusercontent.com/mann1x/BSManager/master/BSManager/AutoUpdaterBSManager.json");
 
-                bSManagerVersionToolStripMenuItem.Text = "BSManager Version " + _versionInfo;
+                bSManagerVersionToolStripMenuItem.Text = "BSManager Version " + _versionLabel;
 
                 using (RegistryKey registryStart = Registry.CurrentUser.OpenSubKey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", true))
                 {
